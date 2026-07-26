@@ -207,6 +207,7 @@
     <div class="multi-delete-controls" id="multiDeleteControls" style="display:none;">
       <span id="multiDeleteLabel"></span>
       <button class="danger-btn" id="btnMultiDeleteConfirm">Delete selected</button>
+      <button id="btnMultiDeleteSelectAll">Select all</button>
       <button id="btnMultiDeleteCancel">Cancel</button>
     </div>  
     <div class="divider" id="multiDeleteDivider" style="display:none;"></div>
@@ -316,8 +317,8 @@
 <script>
 /* ================= app identity ================= */
 const APP_NAME = 'YetAnotherSON';
-const APP_VERSION = 'v1.1.0';
-const APP_RELEASE_DATE = '23-07-2026';
+const APP_VERSION = 'v1.1.1';
+const APP_RELEASE_DATE = '26-07-2026';
 const DEFAULT_FILE_NAMES = [
   "SON_IAM_Tired",
   "SON_Please_Compile",
@@ -874,6 +875,18 @@ function showCtxMenu(x,y,items){
   ctxMenuEl.classList.add('show');
 }
 function hideCtxMenu(){ ctxMenuEl.classList.remove('show'); }
+// the three actions offered by the context menu while "Delete multiple" mode is active, targeting a
+// specific column (the locked one if a selection exists, else the column that was right-clicked).
+function multiDeleteCtxItems(targetCol){
+  const n = multiDeleteMode.selected.size;
+  return [
+    { label:'Select all', onClick: ()=> selectAllInColumn(targetCol) },
+    { label:'Delete selected', danger:true, disabled: n===0,
+      onClick: ()=> document.getElementById('btnMultiDeleteConfirm').click() },
+    { sep:true },
+    { label:'Cancel', onClick: ()=> exitMultiDeleteMode() }
+  ];
+}
 
 /* ---- custom confirm modal (replaces native window.confirm, which browsers let users silence) ---- */
 const confirmOverlayEl = document.getElementById('confirmOverlay');
@@ -973,7 +986,7 @@ function getNodeAtColIdx(colIdx){
   for(let i=0;i<colIdx;i++){ if(node==null) return null; node = node[path[i]]; }
   return node;
 }
-function enterMultiDeleteMode(){ multiDeleteMode = { colIdx:null, selected:new Set() }; render(); }
+function enterMultiDeleteMode(fromCol){ multiDeleteMode = { colIdx:null, originCol:fromCol, selected:new Set() }; render(); }
 function exitMultiDeleteMode(){ multiDeleteMode = null; render(); }
 function updateMultiDeleteToolbar(){
   const active = !!multiDeleteMode;
@@ -1037,6 +1050,30 @@ document.getElementById('btnMultiDeleteConfirm').addEventListener('click', async
   multiDeleteMode = null;
   render();
 });
+// "Select all" every row in a column. If the user hasn't picked anything yet (colIdx===null), the
+// target is the column that was right-clicked (passed in); otherwise it fills the already-locked
+// column. Works for both objects (all keys, skipping the redundant 'key' field) and arrays (all
+// indices).
+function selectAllInColumn(colIdx){
+  const node = getNodeAtColIdx(colIdx);
+  if(!node) return;
+  const selected = new Set();
+  if(isObj(node)){
+    const hasParentRow = colIdx>0; // mirrors renderObjectColumn's filter that hides a child object's own 'key'
+    Object.keys(node).forEach(k=>{ if(!(hasParentRow && k==='key')) selected.add(k); });
+  } else if(isArr(node)){
+    node.forEach((_,i)=> selected.add(i));
+  }
+  multiDeleteMode = { colIdx, selected };
+  render();
+}
+document.getElementById('btnMultiDeleteSelectAll').addEventListener('click', ()=>{
+  if(!multiDeleteMode) return;
+  // nothing selected yet -> target the column the user opened "Delete multiple" from (originCol);
+  // once a selection exists, fill that locked column instead
+  const targetCol = multiDeleteMode.colIdx!==null ? multiDeleteMode.colIdx : multiDeleteMode.originCol;
+  selectAllInColumn(targetCol);
+});
 
 /* ================= scroll preservation ================= */
 function captureScroll(){
@@ -1065,7 +1102,7 @@ function renderLegend(){
   legend.innerHTML = Object.keys(TYPE_LABELS).map(t=>
     '<span><i style="background:'+settings.colors[t]+'"></i>'+TYPE_LABELS[t]+'</span>'
   ).join('')
-  + '<span class="legend-session" title="Session id — each tab gets its own">session: '+getSessionId().slice(0,8)+'</span>';
+  + '<span class="legend-session" title="Session id — each tab gets its own">Session ID: '+getSessionId().slice(0,8)+'</span>';
 }
 
 function renderBreadcrumb(){
@@ -1304,7 +1341,7 @@ function renderObjectColumn(obj, curPath, colIdx){
     if(isScalar(val)){
       const valInput = document.createElement('input');
       valInput.className = 'prop-value'; valInput.value = scalarToText(val);
-      valInput.addEventListener('input', ()=>{ obj[key] = parseScalarInput(valInput.value); filterEntry.valueText = valInput.value.toLowerCase(); renderBreadcrumb(); });
+      valInput.addEventListener('input', ()=>{ obj[key] = curType==='string' ? valInput.value : parseScalarInput(valInput.value); filterEntry.valueText = valInput.value.toLowerCase(); renderBreadcrumb(); });
       trackInputHistory(valInput);
       row.appendChild(valInput);
       filterEntry.valueText = scalarToText(val).toLowerCase();
@@ -1433,7 +1470,10 @@ function renderObjectColumn(obj, curPath, colIdx){
     });
 
     row.addEventListener('contextmenu', (e)=>{
-      e.preventDefault(); e.stopPropagation(); e.__handled = true;
+      e.preventDefault(); e.stopPropagation(); // stop the app-wide listener from hiding the menu
+      // in "Delete multiple" mode the right-click offers only the multi-delete actions for this column
+      if(multiDeleteMode){ showCtxMenu(e.clientX, e.clientY, multiDeleteCtxItems(multiDeleteMode.colIdx!==null ? multiDeleteMode.colIdx : colIdx)); return; }
+      e.__handled = true;
       showCtxMenu(e.clientX, e.clientY, [
         { label:'Copy property', onClick: ()=>{ clipboard = { kind:'prop', name:key, data: JSON.parse(JSON.stringify(val)) }; } },
         { label:'Duplicate property', onClick: ()=>{
@@ -1498,6 +1538,8 @@ function renderObjectColumn(obj, curPath, colIdx){
 
   body.addEventListener('contextmenu', (e)=>{
     if(e.__handled) return;
+    // in "Delete multiple" mode the right-click offers only the multi-delete actions for this column
+    if(multiDeleteMode){ e.preventDefault(); e.__handled = true; showCtxMenu(e.clientX, e.clientY, multiDeleteCtxItems(multiDeleteMode.colIdx!==null ? multiDeleteMode.colIdx : colIdx)); return; }
     e.preventDefault(); e.__handled = true;
     showCtxMenu(e.clientX, e.clientY, [
       { label:'Paste as property here', disabled: !clipboard, onClick: ()=>{
@@ -1510,7 +1552,7 @@ function renderObjectColumn(obj, curPath, colIdx){
       }},
       { label:'+ Add property', onClick: ()=>{ col.querySelector('#addPropForm').classList.add('show'); col.querySelector('#addPropName').focus(); } },
       { sep:true },
-      { label:'Delete multiple…', danger:true, onClick: ()=> enterMultiDeleteMode() }
+      { label:'Delete multiple…', danger:true, onClick: ()=> enterMultiDeleteMode(colIdx) }
     ]);
   });
 
@@ -1678,7 +1720,10 @@ function renderArrayColumn(arr, curPath, colIdx){
     });
 
     row.addEventListener('contextmenu', (e)=>{
-      e.preventDefault(); e.stopPropagation(); e.__handled = true;
+      e.preventDefault(); e.stopPropagation(); // stop the app-wide listener from hiding the menu
+      // in "Delete multiple" mode the right-click offers only the multi-delete actions for this column
+      if(multiDeleteMode){ showCtxMenu(e.clientX, e.clientY, multiDeleteCtxItems(multiDeleteMode.colIdx!==null ? multiDeleteMode.colIdx : colIdx)); return; }
+      e.__handled = true;
       showCtxMenu(e.clientX, e.clientY, [
         { label:'Copy item', onClick: ()=>{ clipboard = { kind:'item', data: JSON.parse(JSON.stringify(item)) }; } },
         { label:'Duplicate item', onClick: ()=>{
@@ -1738,6 +1783,8 @@ function renderArrayColumn(arr, curPath, colIdx){
 
   body.addEventListener('contextmenu', (e)=>{
     if(e.__handled) return;
+    // in "Delete multiple" mode the right-click offers only the multi-delete actions for this column
+    if(multiDeleteMode){ e.preventDefault(); e.__handled = true; showCtxMenu(e.clientX, e.clientY, multiDeleteCtxItems(multiDeleteMode.colIdx!==null ? multiDeleteMode.colIdx : colIdx)); return; }
     e.preventDefault(); e.__handled = true;
     showCtxMenu(e.clientX, e.clientY, [
       { label:'Paste as item here', disabled: !clipboard, onClick: ()=>{
@@ -1749,7 +1796,7 @@ function renderArrayColumn(arr, curPath, colIdx){
       }},
       { label:'+ Add item', onClick: ()=>{ col.querySelector('#addItemBtn').click(); } },
       { sep:true },
-      { label:'Delete multiple…', danger:true, onClick: ()=> enterMultiDeleteMode() }
+      { label:'Delete multiple…', danger:true, onClick: ()=> enterMultiDeleteMode(colIdx) }
     ]);
   });
 
