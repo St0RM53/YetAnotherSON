@@ -157,6 +157,9 @@
   .about-note{font-size:11.5px;color:var(--text-faint);line-height:1.5;border-top:1px solid var(--border);padding-top:10px;margin-top:2px;}
   .confirm-body{padding:16px;font-size:13px;line-height:1.5;color:var(--text);}
   .raw-error{color:var(--danger);font-size:12px;font-family:var(--mono);}
+  /* transient warning toast for things like numeric-key reordering */
+  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);z-index:90;background:var(--bg-panel-alt);border:1px solid var(--accent);border-radius:8px;padding:10px 16px;font-size:12.5px;color:var(--text);box-shadow:0 8px 24px rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:80vw;}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
 
   /* settings: floating, non-dimming dock so live color changes stay visible */
   .settings-dock{position:fixed;top:64px;right:18px;width:320px;max-height:calc(100vh - 90px);z-index:70;display:none;pointer-events:none;}
@@ -320,7 +323,7 @@
 <script>
 /* ================= app identity ================= */
 const APP_NAME = 'YetAnotherSON';
-const APP_VERSION = 'v1.1.2';
+const APP_VERSION = 'v1.1.3';
 const APP_RELEASE_DATE = '28-07-2026';
 const DEFAULT_FILE_NAMES = [
   "SON_IAM_Tired",
@@ -898,6 +901,19 @@ function showCtxMenu(x,y,items){
   ctxMenuEl.classList.add('show');
 }
 function hideCtxMenu(){ ctxMenuEl.classList.remove('show'); }
+// true when a key is a non-negative integer string that JS will treat as an array index and
+// therefore reorder to the top of its object on save. Used to warn the user without renaming anything.
+function isNumericKey(key){ return /^\d+$/.test(key) && Number(key) >= 0 && Number(key) <= 4294967294; }
+// brief auto-dismiss warning toast (non-blocking — just lets the user know something happened)
+let toastTimer = null;
+function showToast(msg){
+  let t = document.getElementById('toastEl');
+  if(!t){ t = document.createElement('div'); t.id='toastEl'; t.className='toast'; document.body.appendChild(t); }
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>t.classList.remove('show'), 3200);
+}
 // the three actions offered by the context menu while "Delete multiple" mode is active, targeting a
 // specific column (the locked one if a selection exists, else the column that was right-clicked).
 function multiDeleteCtxItems(targetCol){
@@ -1441,16 +1457,25 @@ function renderObjectColumn(obj, curPath, colIdx){
       pushHistory(); obj[key] = convertedValue(newType, val); if(pathStepAt(colIdx) === key) truncateAfterEdit(colIdx); render();
     });
 
+    // tracks the key being edited by its CURRENT name so a rename that JS reorders (e.g. to a
+    // numeric key) can still be found on the next keystroke — a frozen position (trueIdx) would
+    // point at the wrong entry as soon as the key moves, corrupting siblings (the "123" bug).
+    let editingKey = key;
     keyInput.addEventListener('focus', ()=>{ pendingSnapshot = snapshot(); });
     keyInput.addEventListener('input', ()=>{
       const newEntries = Object.entries(obj);
-      // read the current key fresh off the live object: the closure `key` is frozen at render
-      // time and goes stale the moment the property is renamed, which would freeze navigation
-      const curKey = newEntries[trueIdx][0];
-      newEntries[trueIdx][0] = keyInput.value;
+      const idx = newEntries.findIndex(([k])=> k === editingKey);
+      if(idx === -1) return; // the key being edited no longer exists (shouldn't happen mid-edit)
+      const curKey = newEntries[idx][0];
+      newEntries[idx][0] = keyInput.value;
       const rebuilt = rebuildObjectKeys(obj, newEntries);
-      const newKey = Object.keys(rebuilt)[trueIdx];
+      // position may have shifted (JS reorders numeric keys); resolve the new key by preferring the
+      // typed name, then falling back to matching the value back when a collision was renamed (_2)
+      const newKey = Object.keys(rebuilt).find(k=> k===keyInput.value)
+                  || Object.keys(rebuilt).find(k=> rebuilt[k]===newEntries[idx][1])
+                  || keyInput.value;
       Object.keys(obj).forEach(k=>delete obj[k]); Object.assign(obj, rebuilt);
+      editingKey = newKey;
       if(pathStepAt(colIdx) === curKey && path[colIdx] !== undefined){ path[colIdx] = newKey; }
       // keep the renamed property's value's internal 'key' in sync with its new property name —
       // otherwise the hidden metadata (e.g. displayed as an array-item title) silently diverges
@@ -1470,7 +1495,13 @@ function renderObjectColumn(obj, curPath, colIdx){
       // blur so those closures rebuild with the current key -- every subsequent interaction (click
       // the value field, right-click, drag, Tab, navigate) blurs the input first, so no handler can
       // ever see a stale key. rebuildObjectKeys preserves order, so trueIdx still tracks this entry.
-      if(Object.keys(obj)[trueIdx] !== key){ render(); }
+      // keyInput.value is the authoritative committed name here: trueIdx tracks the old position, and
+      // a numeric rename moves the key elsewhere in the object, so Object.keys(obj)[trueIdx] would
+      // point at the wrong (or no) entry.
+      if(keyInput.value !== key){
+        if(isNumericKey(keyInput.value)) showToast('Key "'+keyInput.value+'" is numeric — JavaScript will move it to the top of this object when saved.');
+        render();
+      }
     });
 
     row.addEventListener('dragstart', (e)=>{
@@ -1643,6 +1674,7 @@ function renderObjectColumn(obj, curPath, colIdx){
     const typeSel = col.querySelector('#addPropType');
     let name = nameInput.value.trim() || 'New Prop';
     name = uniqueKey(slug(name), Object.keys(obj));
+    if(isNumericKey(name)) showToast('Key "'+name+'" is numeric — JavaScript will move it to the top of this object when saved.');
     const type = typeSel.value;
     pushHistory();
     obj[name] = type==='list' ? [] : type==='object' ? {} : "";
