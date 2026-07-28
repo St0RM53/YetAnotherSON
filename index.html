@@ -59,7 +59,7 @@
   .col-head{padding:10px 12px 8px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-shrink:0;}
   .col-head .label{font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;font-weight:700;color:var(--col-accent, var(--accent));}
   .col-head .count{font-size:10px;color:var(--text-faint);font-family:var(--mono);}
-  .col-body{flex:1;overflow-y:auto;padding:6px;}
+  .col-body{flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:0;}
   .col-filter{padding:7px 10px;border-bottom:1px solid var(--border);flex-shrink:0;}
   .filter-box{position:relative;}
   .filter-box input{width:100%;box-sizing:border-box;background:var(--bg-panel-alt);border:1px solid var(--border);border-radius:5px;color:var(--text);font-size:11.5px;font-family:var(--sans);padding:5px 46px 5px 8px;}
@@ -103,6 +103,9 @@
   .prop-row .open-btn:hover{background:var(--bg-row-hover);}
   .prop-row input.nested-key-input{width:76px;flex-shrink:0;min-width:0;background:var(--bg-panel-alt);border:1px solid var(--border);color:var(--text-muted);border-radius:5px;padding:5px 6px;font-size:10.5px;font-family:var(--mono);}
   .prop-row input.nested-key-input:focus{outline:none;color:var(--text);border-color:var(--col-accent, var(--accent));}
+  /* the object's own internal 'key' metadata, shown as the pinned first row of a child object column */
+  .prop-row.key-prop{order:-1;border-style:dashed;opacity:.85;}
+  .prop-row.key-prop input.prop-key{font-style:italic;color:var(--col-accent, var(--accent));}
 
   .type-select{flex-shrink:0;width:56px;font-family:var(--mono);font-size:10px;font-weight:700;text-align:center;border-radius:5px;border:1px solid var(--border);padding:5px 2px;cursor:pointer;}
   .row-top .type-select{width:52px;}
@@ -308,7 +311,7 @@
       <button class="ghost small" id="btnLoadSettings">Load settings</button>
       <div style="display:flex;gap:8px;">
         <button class="ghost small" id="btnResetSettings">Reset</button>
-        <button class="primary small" id="btnSaveSettings">Save settings</button>
+        <button class="primary small" id="btnSaveSettings">Export settings</button>
       </div>
     </div>
   </div>
@@ -317,8 +320,8 @@
 <script>
 /* ================= app identity ================= */
 const APP_NAME = 'YetAnotherSON';
-const APP_VERSION = 'v1.1.1';
-const APP_RELEASE_DATE = '26-07-2026';
+const APP_VERSION = 'v1.1.2';
+const APP_RELEASE_DATE = '28-07-2026';
 const DEFAULT_FILE_NAMES = [
   "SON_IAM_Tired",
   "SON_Please_Compile",
@@ -518,7 +521,8 @@ const DEFAULT_SETTINGS = {
     panel:'#181c24', panelAlt:'#1f2430', border:'#2b313d', rowHover:'#242a37', text:'#e7eaee', textMuted:'#8c93a3',
     string:'#5ec8d8', number:'#ffb454', boolean:'#A672D8', null:'#6F8FD3', list:'#8fd19e', object:'#CC7578'
   },
-  prefillKeyTitle: true
+  prefillKeyTitle: true,
+  hideObjectKey: true // when false, an object's internal 'key' metadata is shown as the first row of its child column (read-only label + editable value)
 };
 // links each customizable "Interface" color to the CSS var it drives, and to the key in
 // THEME_VARS holding that var's per-theme default — used both by applyTheme() (to layer the
@@ -784,6 +788,25 @@ function detectSummary(item, idx){
     return {text: idx!==undefined ? '[Array item '+idx+']' : '(untitled)', prop:null};
   }
   return {text:scalarToText(item), prop:null};
+}
+// self-heal pass: an object sitting as a property value carries a redundant internal 'key' that must
+// equal its property name (it's shown as the title when the same object appears as an array item).
+// Duplication/copy-paste can leave this metadata stale, so walk the tree and force it back in sync.
+// Pure function of the data — safe to run on load or after any structural edit.
+function syncEmbeddedKeys(node){
+  if(isObj(node)){
+    Object.keys(node).forEach(k=>{
+      const child = node[k];
+      if(isObj(child)){
+        if(typeof child.key === 'string') child.key = k;
+        syncEmbeddedKeys(child);
+      } else if(isArr(child)){
+        child.forEach(item=>syncEmbeddedKeys(item));
+      }
+    });
+  } else if(isArr(node)){
+    node.forEach(item=>syncEmbeddedKeys(item));
+  }
 }
 function rebuildObjectKeys(obj, orderedEntries){
   const out = {};
@@ -1315,7 +1338,52 @@ function renderObjectColumn(obj, curPath, colIdx){
   const body = col.querySelector('.col-body');
   const selectedStep = pathStepAt(colIdx);
 
-  if(entries.length===0){ body.innerHTML = '<div class="col-empty">No properties yet. Add one below, or right-click for paste.</div>'; }
+  // optional pinned row showing this object's internal 'key' metadata (only for child objects, and
+  // only when the user has unchecked "Hide object key property"). It sits at the top of the column
+  // but is excluded from the normal entries loop so it never affects title detection or counts.
+  const hasKey = obj.key!==undefined && obj.key!==null;
+  const showKeyRow = hasParentRow && !settings.hideObjectKey && hasKey;
+  if(showKeyRow){
+    const keyRow = document.createElement('div');
+    keyRow.className = 'prop-row key-prop';
+    keyRow.draggable = false;
+    const keyName = document.createElement('input');
+    keyName.className = 'prop-key'; keyName.value = 'key'; keyName.readOnly = true; keyName.tabIndex = -1;
+    keyRow.appendChild(keyName);
+    const keyValue = document.createElement('input');
+    keyValue.className = 'prop-value'; keyValue.value = String(obj.key);
+    keyValue.title = "This object's internal key (metadata). Right-click to delete it.";
+    keyValue.addEventListener('input', ()=>{ obj.key = keyValue.value; renderBreadcrumb(); persist(); });
+    trackInputHistory(keyValue);
+    keyRow.appendChild(keyValue);
+    // right-click the key row to delete the 'key' property entirely
+    keyRow.addEventListener('contextmenu', (e)=>{
+      e.preventDefault(); e.stopPropagation();
+      showCtxMenu(e.clientX, e.clientY, [
+        { label:'Delete key', danger:true, onClick: ()=>{
+            pushHistory(); delete obj.key; render();
+        } }
+      ]);
+    });
+    body.appendChild(keyRow);
+  } else if(hasParentRow && !settings.hideObjectKey && !hasKey){
+    // key metadata is absent — offer a one-click way to add it (only when the row is shown)
+    const addKeyRow = document.createElement('div');
+    addKeyRow.className = 'prop-row key-prop';
+    addKeyRow.draggable = false;
+    addKeyRow.style.cursor = 'pointer';
+    addKeyRow.innerHTML = '<span style="padding:0 7px;color:var(--col-accent,var(--accent));font-size:11px;font-family:var(--sans);">+ Add key</span>';
+    addKeyRow.title = "Add a 'key' metadata property to this object";
+    addKeyRow.addEventListener('click', ()=>{
+      // default the new key to the object's property name in its parent when sensible
+      const parentKey = curPath.length>0 ? String(curPath[curPath.length-1]) : 'key';
+      pushHistory(); obj.key = parentKey; render();
+    });
+    addKeyRow.addEventListener('contextmenu', (e)=>e.preventDefault());
+    body.appendChild(addKeyRow);
+  }
+
+  if(entries.length===0 && !showKeyRow && !(hasParentRow && !settings.hideObjectKey && !hasKey)){ body.innerHTML = '<div class="col-empty">No properties yet. Add one below, or right-click for paste.</div>'; }
 
   const filterRows = [];
   entries.forEach(([key,val], idx)=>{
@@ -1384,6 +1452,10 @@ function renderObjectColumn(obj, curPath, colIdx){
       const newKey = Object.keys(rebuilt)[trueIdx];
       Object.keys(obj).forEach(k=>delete obj[k]); Object.assign(obj, rebuilt);
       if(pathStepAt(colIdx) === curKey && path[colIdx] !== undefined){ path[colIdx] = newKey; }
+      // keep the renamed property's value's internal 'key' in sync with its new property name —
+      // otherwise the hidden metadata (e.g. displayed as an array-item title) silently diverges
+      const renamedVal = obj[newKey];
+      if(isObj(renamedVal) && typeof renamedVal.key === 'string') renamedVal.key = newKey;
       filterEntry.nameText = keyInput.value.toLowerCase();
       renderBreadcrumb();
     });
@@ -1482,6 +1554,10 @@ function renderObjectColumn(obj, curPath, colIdx){
             const cur = Object.entries(obj);
             const rebuilt = rebuildObjectKeys(obj, [...cur.slice(0,trueIdx+1), [dupKey, JSON.parse(JSON.stringify(val))], ...cur.slice(trueIdx+1)]);
             Object.keys(obj).forEach(k=>delete obj[k]); Object.assign(obj, rebuilt);
+            // sync the duplicate's internal 'key' to its new property name (it otherwise keeps the
+            // original's value, which silently diverges)
+            const dupVal = obj[dupKey];
+            if(isObj(dupVal) && typeof dupVal.key === 'string') dupVal.key = dupKey;
             render();
         }},
         { label:'Paste as property here', disabled: !clipboard, onClick: ()=>{
@@ -1490,6 +1566,9 @@ function renderObjectColumn(obj, curPath, colIdx){
             const baseName = clipboard.kind==='prop' ? clipboard.name : ((isObj(clipboard.data) && typeof clipboard.data.key==='string' && clipboard.data.key.trim()!=='') ? clipboard.data.key : 'item');
             const newKey = uniqueKey(slug(baseName), Object.keys(obj));
             obj[newKey] = JSON.parse(JSON.stringify(clipboard.data));
+            // sync the pasted value's internal 'key' to its new property name
+            const pastedVal = obj[newKey];
+            if(isObj(pastedVal) && typeof pastedVal.key === 'string') pastedVal.key = newKey;
             render();
         }},
         { sep:true },
@@ -1902,6 +1981,7 @@ async function parseAndLoad(text, name){
   if(!isObj(parsed)){ alert('Top level of the file must be an object.'); return false; }
   pushHistory();
   data = parsed; path = []; navMemory = {}; colFilters = {}; colFilterModes = {}; multiDeleteMode = null;
+  syncEmbeddedKeys(data); // heal any stale internal 'key' metadata carried over from duplication
   if(name) setFileName(name);
   render();
   return true;
@@ -2082,6 +2162,7 @@ document.getElementById('btnRawApply').addEventListener('click', ()=>{
     const parsed = JSON.parse(rawArea.value);
     if(!isObj(parsed)) throw new Error('top level must be an object');
     pushHistory(); data = parsed; path = [];
+    syncEmbeddedKeys(data); // heal any stale internal 'key' metadata carried over from duplication
     rawError.textContent=""; overlay.classList.remove('show'); render();
   }catch(err){ rawError.textContent = "Invalid JSON: " + err.message; }
 });
@@ -2163,6 +2244,10 @@ function renderSettingsPanel(){
   toggleRow.innerHTML = `<input type="checkbox" id="prefillToggle" ${settings.prefillKeyTitle?'checked':''}><label for="prefillToggle">Prefill new list items with key &amp; title</label>`;
   toggleRow.querySelector('#prefillToggle').addEventListener('change', (e)=>{ settings.prefillKeyTitle = e.target.checked; persist(); });
   body.appendChild(toggleRow);
+  const keyToggleRow = document.createElement('div'); keyToggleRow.className = 'toggle-row';
+  keyToggleRow.innerHTML = `<input type="checkbox" id="hideObjectKeyToggle" ${settings.hideObjectKey?'checked':''}><label for="hideObjectKeyToggle">Hide object key property</label>`;
+  keyToggleRow.querySelector('#hideObjectKeyToggle').addEventListener('change', (e)=>{ settings.hideObjectKey = e.target.checked; persist(); render(); });
+  body.appendChild(keyToggleRow);
 }
 const aboutOverlay = document.getElementById('aboutOverlay');
 document.getElementById('btnHome').addEventListener('click', ()=>{
@@ -2279,6 +2364,7 @@ function loadPersistedSettings(){
     if(!saved) return;
     if(typeof saved.theme==='string') settings.theme = saved.theme;
     if(typeof saved.prefillKeyTitle==='boolean') settings.prefillKeyTitle = saved.prefillKeyTitle;
+    if(typeof saved.hideObjectKey==='boolean') settings.hideObjectKey = saved.hideObjectKey;
     if(saved.colors && typeof saved.colors==='object') settings.colors = Object.assign(settings.colors, saved.colors);
   }catch(e){ /* corrupt/unreadable storage — ignore and keep defaults */ }
 }
