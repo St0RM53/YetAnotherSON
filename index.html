@@ -95,7 +95,7 @@
   .add-form input,.add-form select{background:var(--bg-panel);border:1px solid var(--border);color:var(--text);border-radius:5px;padding:6px 7px;font-size:12px;font-family:var(--sans);}
 
   .prop-row{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:6px 7px;margin-bottom:6px;background:var(--bg-panel);cursor:grab;}
-  .prop-row input.prop-key{width:20%;min-width:0;background:transparent;border:none;color:var(--text-muted);font-family:var(--mono);font-size:11px;}
+  .prop-row input.prop-key{flex:0 0 20%;min-width:0;background:transparent;border:none;color:var(--text-muted);font-family:var(--mono);font-size:11px;}
   .prop-row input.prop-key:focus{outline:none;color:var(--text);}
   .prop-row input.prop-value{flex:1;min-width:0;background:var(--bg-panel-alt);border:1px solid var(--border);color:var(--text);border-radius:5px;padding:5px 7px;font-size:12px;font-family:var(--mono);}
   .prop-row input.prop-value:focus{outline:none;border-color:#b48ead;}
@@ -323,8 +323,8 @@
 <script>
 /* ================= app identity ================= */
 const APP_NAME = 'YetAnotherSON';
-const APP_VERSION = 'v1.1.3';
-const APP_RELEASE_DATE = '28-07-2026';
+const APP_VERSION = 'v1.2.0';
+const APP_RELEASE_DATE = '31-07-2026';
 const DEFAULT_FILE_NAMES = [
   "SON_IAM_Tired",
   "SON_Please_Compile",
@@ -755,6 +755,51 @@ function scalarToText(v){ if(v===null||v===undefined) return ""; return String(v
 function slug(str){ return (str||"item").toLowerCase().trim().replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"") || "item"; }
 function uniqueKey(base, existingKeys){ let k=base,i=2; while(existingKeys.includes(k)){k=base+"_"+i;i++;} return k; }
 function getAt(root, p){ let node=root; for(const step of p){ if(node==null) return undefined; node=node[step]; } return node; }
+// measures rendered text width (px) using an offscreen canvas — used to size key/value inputs
+let _measureCtx = null;
+function measureTextWidth(text, font){
+  if(!_measureCtx){ const c=document.createElement('canvas'); _measureCtx=c.getContext('2d'); }
+  _measureCtx.font = font;
+  return _measureCtx.measureText(text).width;
+}
+// per-column: size each prop-row's key input so key/value share space by content length. Each field
+// gets a 20% floor; the remaining 60% is split proportionally between the widest key and widest
+// value in the column. Runs after the column body is built so measurements reflect rendered content.
+function sizeColumnKeyValueInputs(body){
+  const rows = body.querySelectorAll('.prop-row');
+  if(rows.length===0) return;
+  let maxKeyW=0, maxValW=0, keyFont='', valFont='';
+  rows.forEach((row)=>{
+    const k=row.querySelector('input.prop-key');
+    const v=row.querySelector('input.prop-value');
+    const btn=row.querySelector('.open-btn'); // array/object values show as a button, not an input
+    if(k){ if(!keyFont) keyFont=getComputedStyle(k).font; maxKeyW=Math.max(maxKeyW, measureTextWidth(k.value, keyFont)); }
+    if(v){ if(!valFont) valFont=getComputedStyle(v).font; maxValW=Math.max(maxValW, measureTextWidth(v.value, valFont)); }
+    else if(btn){ if(!valFont) valFont=getComputedStyle(btn).font; maxValW=Math.max(maxValW, measureTextWidth(btn.textContent, valFont)); }
+  });
+  // measure the space actually available to key+value: the row minus the fixed-width type-select and
+  // the inter-item gaps. Computing against the full row width (as the original did) ignored the
+  // select, so a 72% key plus the 56px select left the value near-zero and it got squished.
+  const sampleRow = rows[0];
+  const rowWidth = sampleRow.clientWidth;
+  if(rowWidth===0) return; // column not laid out yet (e.g. hidden); skip this pass
+  const sel = sampleRow.querySelector('.type-select');
+  const available = rowWidth - (sel?sel.offsetWidth:0) - 12; // ×2 gap(6px) between the 3 items
+  const total = maxKeyW + maxValW;
+  let keyPx;
+  if(total===0) keyPx = available*0.5;
+  else { const share=maxKeyW/total; keyPx = available*0.2 + available*0.6*share; } // 20% floor + 60% shared
+  keyPx = Math.min(Math.max(keyPx, available*0.2), available*0.8); // clamp: neither field below 20%
+  const valPx = available - keyPx;
+  const keyPct = (keyPx/rowWidth)*100;
+  const valPct = (valPx/rowWidth)*100;
+  rows.forEach(row=>{
+    const k=row.querySelector('input.prop-key');
+    const v=row.querySelector('input.prop-value');
+    if(k) k.style.flex = '0 0 '+keyPct+'%'; // non-shrinkable so the value can never crush it
+    if(v) v.style.flex = '0 0 '+valPct+'%'; // likewise non-shrinkable so it keeps its share
+  });
+}
 function replaceNodeAt(curPath, newValue){
   if(curPath.length===0){ data = newValue; return; }
   const parent = getAt(data, curPath.slice(0,-1));
@@ -1217,6 +1262,9 @@ function addColumn(root, col, colIdx){
   if(colWidths[colIdx]) col.style.width = colWidths[colIdx]+'px';
   attachColumnResizer(col, colIdx);
   root.appendChild(col);
+  // size key/value inputs now that the column is laid out (clientWidth is 0 until appended)
+  const body = col.querySelector('.col-body');
+  if(body) sizeColumnKeyValueInputs(body);
 }
 function attachColumnResizer(col, colIdx){
   const handle = document.createElement('div');
@@ -1240,6 +1288,7 @@ function attachColumnResizer(col, colIdx){
       document.body.style.userSelect = '';
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
+      sizeColumnKeyValueInputs(col.querySelector('.col-body')); // re-balance after a resize
     }
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
@@ -1248,6 +1297,7 @@ function attachColumnResizer(col, colIdx){
     e.preventDefault(); e.stopPropagation();
     col.style.width = COL_DEFAULT_WIDTH + 'px';
     delete colWidths[colIdx];
+    sizeColumnKeyValueInputs(col.querySelector('.col-body')); // re-balance after a reset
   });
   col.appendChild(handle);
 }
@@ -1319,6 +1369,11 @@ function setupColumnFilter(col, colIdx, body, getRows, emptyMessage, noun){
   input.addEventListener('dblclick', (e)=>{ e.preventDefault(); cycleMode(); });
   modeBtn.addEventListener('click', ()=>{ cycleMode(); input.focus(); });
   clearBtn.addEventListener('click', ()=>{ clear(); input.focus(); });
+  // live resize: as the user types in any key/value input in this column, re-balance the widths.
+  // input events bubble, so a single delegated listener on the body covers every row.
+  body.addEventListener('input', (e)=>{
+    if(e.target.classList.contains('prop-key') || e.target.classList.contains('prop-value')) sizeColumnKeyValueInputs(body);
+  });
   renderModeBtn();
   apply();
 }
@@ -1425,7 +1480,7 @@ function renderObjectColumn(obj, curPath, colIdx){
     if(isScalar(val)){
       const valInput = document.createElement('input');
       valInput.className = 'prop-value'; valInput.value = scalarToText(val);
-      valInput.addEventListener('input', ()=>{ obj[key] = curType==='string' ? valInput.value : parseScalarInput(valInput.value); filterEntry.valueText = valInput.value.toLowerCase(); renderBreadcrumb(); });
+      valInput.addEventListener('input', ()=>{ obj[key] = curType==='string' ? valInput.value : parseScalarInput(valInput.value); filterEntry.valueText = valInput.value.toLowerCase(); renderBreadcrumb(); persist(); });
       trackInputHistory(valInput);
       row.appendChild(valInput);
       filterEntry.valueText = scalarToText(val).toLowerCase();
@@ -1469,11 +1524,19 @@ function renderObjectColumn(obj, curPath, colIdx){
       const curKey = newEntries[idx][0];
       newEntries[idx][0] = keyInput.value;
       const rebuilt = rebuildObjectKeys(obj, newEntries);
-      // position may have shifted (JS reorders numeric keys); resolve the new key by preferring the
-      // typed name, then falling back to matching the value back when a collision was renamed (_2)
-      const newKey = Object.keys(rebuilt).find(k=> k===keyInput.value)
-                  || Object.keys(rebuilt).find(k=> rebuilt[k]===newEntries[idx][1])
-                  || keyInput.value;
+      const editedVal = newEntries[idx][1];
+      // resolve the key we just edited. A name match is only valid if it points at THIS entry's value
+      // — otherwise a paste/typing collision (e.g. renaming onto "kkoola" when "kkoola" already
+      // exists) gets deduped to "kkoola_2" while the bare name still matches the *other* property,
+      // which would hand the wrong name back to editingKey and corrupt the next keystroke.
+      let newKey = undefined;
+      const byName = Object.keys(rebuilt).find(k=> k===keyInput.value && rebuilt[k]===editedVal);
+      if(byName!==undefined){ newKey = byName; }
+      else{
+        const byVal = Object.keys(rebuilt).find(k=> rebuilt[k]===editedVal);
+        if(byVal!==undefined) newKey = byVal;
+      }
+      if(newKey===undefined) newKey = keyInput.value;
       Object.keys(obj).forEach(k=>delete obj[k]); Object.assign(obj, rebuilt);
       editingKey = newKey;
       if(pathStepAt(colIdx) === curKey && path[colIdx] !== undefined){ path[colIdx] = newKey; }
@@ -1759,7 +1822,7 @@ function renderArrayColumn(arr, curPath, colIdx){
     } else {
       const valInput = document.createElement('input');
       valInput.className = 'title-input'; valInput.value = scalarToText(item); valInput.placeholder = 'value';
-      valInput.addEventListener('input', ()=>{ arr[idx] = parseScalarInput(valInput.value); filterEntry.valueText = valInput.value.toLowerCase(); renderBreadcrumb(); });
+      valInput.addEventListener('input', ()=>{ arr[idx] = parseScalarInput(valInput.value); filterEntry.valueText = valInput.value.toLowerCase(); renderBreadcrumb(); persist(); });
       trackInputHistory(valInput);
       top.appendChild(valInput); row.appendChild(top);
       filterEntry.valueText = scalarToText(item).toLowerCase();
