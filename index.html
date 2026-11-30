@@ -323,8 +323,8 @@
 <script>
 /* ================= app identity ================= */
 const APP_NAME = 'YetAnotherSON';
-const APP_VERSION = 'v1.2.0';
-const APP_RELEASE_DATE = '31-07-2026';
+const APP_VERSION = 'v1.2.1';
+const APP_RELEASE_DATE = '30-11-2026';
 const DEFAULT_FILE_NAMES = [
   "SON_IAM_Tired",
   "SON_Please_Compile",
@@ -1003,7 +1003,7 @@ function showConfirm(message, opts){
     confirmOverlayEl.addEventListener('keydown', onKey);
   });
 }
-function isDataEmpty(){ return isObj(data) && Object.keys(data).length===0; }
+function isDataEmpty(){ return (isObj(data) || isArr(data)) && Object.keys(data).length===0; }
 
 document.addEventListener('click', hideCtxMenu);
 window.addEventListener('scroll', hideCtxMenu, true);
@@ -1237,7 +1237,7 @@ function renderColumns(){
   let node = data;
   let curPath = [];
 
-  addColumn(root, renderObjectColumn(node, curPath, colIdx), colIdx);
+  addColumn(root, isArr(node) ? renderArrayColumn(node, curPath, colIdx) : renderObjectColumn(node, curPath, colIdx), colIdx);
   colIdx++;
 
   for(let i=0;i<path.length;i++){
@@ -1725,6 +1725,22 @@ function renderObjectColumn(obj, curPath, colIdx){
       }},
       { label:'+ Add property', onClick: ()=>{ col.querySelector('#addPropForm').classList.add('show'); col.querySelector('#addPropName').focus(); } },
       { sep:true },
+      // root-only: turn the whole document into an array (same lossy conversion + warning as the
+      // Object -> Array type switch, just applied at the top level via replaceNodeAt)
+      ...(curPath.length===0 ? [
+        { label:'Convert root to array…', onClick: async ()=>{
+            const warnMsg = buildConversionMessage('the root', obj, 'list');
+            if(warnMsg){
+              const ok = await showConfirm(warnMsg, {okLabel:'Convert', danger:true});
+              if(!ok) return;
+            }
+            pushHistory();
+            replaceNodeAt(curPath, convertedValue('list', obj));
+            truncateAfterEdit(colIdx);
+            render();
+        }},
+        { sep:true }
+      ] : []),
       { label:'Delete multiple…', danger:true, onClick: ()=> enterMultiDeleteMode(colIdx) }
     ]);
   });
@@ -1751,8 +1767,8 @@ function renderObjectColumn(obj, curPath, colIdx){
 function renderArrayColumn(arr, curPath, colIdx){
   const col = document.createElement('div');
   col.className = 'col';
-  col.style.setProperty('--col-accent', settings.colors.list);
-  const label = String(curPath[curPath.length-1]);
+  col.style.setProperty('--col-accent', curPath.length===0 ? settings.colors.accent : settings.colors.list);
+  const label = curPath.length===0 ? 'Root' : String(curPath[curPath.length-1]);
   col.innerHTML = `<div class="col-head"><span class="label">${escapeHtml(label)}</span><span class="count">${arr.length}</span></div>
     <div class="col-filter"><div class="filter-box"><input type="text" class="filter-input" spellcheck="false"><button type="button" class="filter-clear" title="Clear filter">✕</button><button type="button" class="filter-mode" title="Filter mode"></button></div></div>
     <div class="col-body"></div>
@@ -2073,7 +2089,7 @@ async function parseAndLoad(text, name){
       return false;
     }
   }
-  if(!isObj(parsed)){ alert('Top level of the file must be an object.'); return false; }
+  if(!isObj(parsed) && !isArr(parsed)){ alert('Top level of the file must be an object or an array.'); return false; }
   pushHistory();
   data = parsed; path = []; navMemory = {}; colFilters = {}; colFilterModes = {}; multiDeleteMode = null;
   syncEmbeddedKeys(data); // heal any stale internal 'key' metadata carried over from duplication
@@ -2255,7 +2271,7 @@ document.getElementById('btnRawClose').addEventListener('click', ()=>overlay.cla
 document.getElementById('btnRawApply').addEventListener('click', ()=>{
   try{
     const parsed = JSON.parse(rawArea.value);
-    if(!isObj(parsed)) throw new Error('top level must be an object');
+    if(!isObj(parsed) && !isArr(parsed)) throw new Error('top level must be an object or an array');
     pushHistory(); data = parsed; path = [];
     syncEmbeddedKeys(data); // heal any stale internal 'key' metadata carried over from duplication
     rawError.textContent=""; overlay.classList.remove('show'); render();
